@@ -182,8 +182,9 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
     setImportError(null);
 
     try {
-      const base64s = await Promise.all(files.map(file => fileToBase64(file)));
-      const imgs = files.map((file, i) => ({ imageBase64: base64s[i], mimeType: file.type }));
+      // 送信前に長辺1600px以下のJPEGへ縮める（iPhoneの写真そのままだと送信サイズ超過で失敗する）
+      const base64s = await Promise.all(files.map(file => compressToJpegBase64(file)));
+      const imgs = base64s.map(imageBase64 => ({ imageBase64, mimeType: 'image/jpeg' }));
       let events: { date: string; time: string; openTime?: string; content: string; location: string; url: string }[];
       if (mergeImages) {
         // ON: 全画像を1リクエストで送り、サーバー側で1件に固定
@@ -520,14 +521,30 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
   );
 }
 
-function fileToBase64(file: File): Promise<string> {
+const MAX_IMAGE_EDGE = 1600;
+const JPEG_QUALITY = 0.7;
+
+function compressToJpegBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      resolve(result.split(',')[1]);
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const scale = Math.min(1, MAX_IMAGE_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { reject(new Error('画像の変換に失敗しました')); return; }
+      ctx.fillStyle = '#fff'; // 透過PNGの背景を白にする（JPEGは透過なし）
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', JPEG_QUALITY).split(',')[1]);
     };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('画像を読み込めませんでした'));
+    };
+    img.src = objectUrl;
   });
 }
