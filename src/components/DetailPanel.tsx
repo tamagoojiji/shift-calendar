@@ -1,5 +1,7 @@
 import { useState, useRef, useCallback } from 'react';
-import type { DayData, DetailItem } from '../types';
+import type { DayData, DetailItem, EventImage } from '../types';
+import { deleteEventImages } from '../utils/eventImages';
+import EventImages from './EventImages';
 import { SHIFT_COLORS, SHIFT_LABELS } from '../types';
 import {
   saveDay, getDay, addDeletedEvent,
@@ -33,7 +35,16 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
   const [editRangeEnd, setEditRangeEnd] = useState('');
   const [editRepeatType, setEditRepeatType] = useState<'daily' | 'weekly' | 'monthly' | 'yearly'>('daily');
   const [reminderItemId, setReminderItemId] = useState<string | null>(null);
+  const [editImages, setEditImages] = useState<EventImage[]>([]);
+  const editOrigImagesRef = useRef<EventImage[]>([]);
   const composingRef = useRef(false);
+
+  // 編集で外した画像は保存時に、編集中に足した画像は取消時に Storage から消す
+  const pathsNotIn = (a: EventImage[], b: EventImage[]) => a.filter(x => !b.some(y => y.path === x.path)).map(x => x.path);
+  const discardEditImages = () => {
+    const added = pathsNotIn(editImages, editOrigImagesRef.current);
+    if (added.length > 0) void deleteEventImages(added);
+  };
 
   const handleCompositionStart = useCallback(() => { composingRef.current = true; }, []);
   const handleCompositionEnd = useCallback(() => { composingRef.current = false; }, []);
@@ -75,7 +86,10 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
   };
 
   const startEditDetail = (item: DetailItem) => {
+    if (editingItemId) discardEditImages();
     setEditingItemId(item.id);
+    setEditImages(item.images || []);
+    editOrigImagesRef.current = item.images || [];
     setEditDate(dateStr);
     setEditTime(item.time);
     setEditEndTime(item.endTime || '');
@@ -102,6 +116,9 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
     const url = editUrl.trim() || undefined;
     const newDate = editDate || dateStr;
     const existingReminder = getReminder(editingItemId, dateStr);
+    const images = editImages.length > 0 ? editImages : undefined;
+    const removedImages = pathsNotIn(editOrigImagesRef.current, editImages);
+    if (removedImages.length > 0) void deleteEventImages(removedImages);
 
     let savedItem: DetailItem | undefined;
 
@@ -111,7 +128,7 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
       day.details = (day.details || []).filter(d => d.id !== editingItemId);
       saveDay(day);
       const targetDay = getDay(newDate);
-      savedItem = { ...original, id: editingItemId, time, endTime, openTime, content, location: locationVal, url };
+      savedItem = { ...original, id: editingItemId, time, endTime, openTime, content, location: locationVal, url, images };
       targetDay.details = [...(targetDay.details || []), savedItem];
       saveDay(targetDay);
       if (existingReminder) {
@@ -123,7 +140,7 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
     } else {
       day.details = (day.details || []).map(d => {
         if (d.id !== editingItemId) return d;
-        savedItem = { ...d, time, endTime, openTime, content, location: locationVal, url };
+        savedItem = { ...d, time, endTime, openTime, content, location: locationVal, url, images };
         return savedItem;
       });
       saveDay(day);
@@ -308,6 +325,7 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
               onChange={e => setEditUrl(e.target.value)}
               className="detail-input-url"
             />
+            <EventImages images={editImages} onChange={setEditImages} />
             <button
               className={`detail-link-btn ${item.linkId && findFriendItemByLinkId(item.linkId) ? 'linked' : ''}`}
               onClick={() => toggleLink(item)}
@@ -351,7 +369,7 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
               )}
             </div>
             <button className="detail-save-btn" onClick={saveEditDetail}>保存</button>
-            <button className="detail-cancel-btn" onClick={() => { setEditingItemId(null); setEditEndTime(''); setEditUseRange(false); setEditRangeEnd(''); setEditRepeatType('daily'); }}>取消</button>
+            <button className="detail-cancel-btn" onClick={() => { discardEditImages(); setEditingItemId(null); setEditEndTime(''); setEditUseRange(false); setEditRangeEnd(''); setEditRepeatType('daily'); }}>取消</button>
             <button className="detail-item-delete" onClick={() => { removeDetail(item.id); setEditingItemId(null); }}>削除</button>
           </div>
         ) : (
@@ -378,6 +396,11 @@ export default function DetailPanel({ dateStr, day, onUpdate, onEditShift, onAdd
               <a className="detail-item-url" href={item.url} target="_blank" rel="noopener noreferrer" onClick={e => e.stopPropagation()}>
                 🔗 {item.url.replace(/^https?:\/\//, '').slice(0, 40)}{item.url.replace(/^https?:\/\//, '').length > 40 ? '...' : ''}
               </a>
+            )}
+            {item.images && item.images.length > 0 && (
+              <div className="detail-item-images">
+                <EventImages images={item.images} />
+              </div>
             )}
             {reminderItemId === item.id && item.time && (
               <ReminderTimingPicker
