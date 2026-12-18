@@ -1,8 +1,10 @@
 import { useState, useRef, useCallback } from 'react';
-import type { DetailItem } from '../types';
+import type { DetailItem, EventImage } from '../types';
 import { FRIEND_EVENT_COLORS } from '../types';
 import { getDay, saveDay, getFriendDayEvents, saveFriendDayEvents, generateLinkId, upsertLinkedCounterpart } from '../utils/storage';
 import { analyzeEventImages } from '../utils/gemini';
+import { compressImage, deleteEventImages } from '../utils/eventImages';
+import EventImages from './EventImages';
 import { setReminder, requestNotificationPermission, TIMING_LABELS } from '../utils/reminder';
 import type { ReminderTiming } from '../utils/reminder';
 import TimeField from './TimeField';
@@ -43,6 +45,7 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
   const [mergeImages, setMergeImages] = useState(true);
   const [importError, setImportError] = useState<string | null>(null);
   const [pendingEvents, setPendingEvents] = useState<PendingEvent[] | null>(null);
+  const [attachedImages, setAttachedImages] = useState<EventImage[]>([]);
   const imageRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
 
@@ -73,8 +76,18 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
     }
   };
 
+  // 添付画像を付けられるのは勤務カレンダーの単発の予定だけ
+  const canAttach = target !== 'friend' && repeatType === 'none';
+
+  // 保存せずに閉じたら、アップロード済みの添付画像を消す
+  const handleClose = () => {
+    if (attachedImages.length > 0) void deleteEventImages(attachedImages.map(i => i.path));
+    onClose();
+  };
+
   const handleSave = () => {
     if (!content.trim()) return;
+    if (!canAttach && attachedImages.length > 0) void deleteEventImages(attachedImages.map(i => i.path));
     const trimContent = content.trim();
     const trimLocation = locationText.trim();
     const trimUrl = url.trim() || undefined;
@@ -135,6 +148,7 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
         ...(trimUrl && { url: trimUrl }),
         ...(target === 'friend' && { color }),
         ...(linkToCounterpart && { linkId: generateLinkId() }),
+        ...(canAttach && attachedImages.length > 0 && { images: attachedImages }),
       };
       addItemToDate(date, item);
       if (item.linkId) upsertLinkedCounterpart(target, date, item);
@@ -182,8 +196,9 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
     setImportError(null);
 
     try {
-      const base64s = await Promise.all(files.map(file => fileToBase64(file)));
-      const imgs = files.map((file, i) => ({ imageBase64: base64s[i], mimeType: file.type }));
+      // 送信前に長辺1600px以下のJPEGへ縮める（iPhoneの写真そのままだと送信サイズ超過で失敗する）
+      const base64s = await Promise.all(files.map(async file => (await compressImage(file)).dataUrl.split(',')[1]));
+      const imgs = base64s.map(imageBase64 => ({ imageBase64, mimeType: 'image/jpeg' }));
       let events: { date: string; time: string; openTime?: string; content: string; location: string; url: string }[];
       if (mergeImages) {
         // ON: 全画像を1リクエストで送り、サーバー側で1件に固定
@@ -310,7 +325,7 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
   return (
     <div className="event-add-screen">
       <div className="event-add-header">
-        <button className="event-add-back" onClick={onClose}>← 戻る</button>
+        <button className="event-add-back" onClick={handleClose}>← 戻る</button>
         <span className="event-add-title">予定を追加</span>
       </div>
 
@@ -441,6 +456,14 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
           />
         </div>
 
+        {/* 添付画像（勤務カレンダーの単発の予定のみ） */}
+        {canAttach && (
+          <div className="event-add-field">
+            <label className="event-add-label">🖼 画像（任意）</label>
+            <EventImages images={attachedImages} onChange={setAttachedImages} />
+          </div>
+        )}
+
         {/* 画像OCR */}
         <label className="event-add-merge-check">
           <input
@@ -518,16 +541,4 @@ export default function EventAddScreen({ dateStr, onSave, onClose, target = 'per
       </div>
     </div>
   );
-}
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      resolve(result.split(',')[1]);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
 }

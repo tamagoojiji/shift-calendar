@@ -24,6 +24,14 @@ export interface DetailItem {
   url?: string;
   color?: string; // 表示色。友達の予定で使用
   linkId?: string; // 個人予定と友達の予定のリンク識別子
+  images?: EventImage[]; // 添付画像（本体は Firebase Storage。ここには参照だけ）
+}
+
+// 予定の添付画像の参照
+export interface EventImage {
+  path: string; // Firebase Storage のパス（users/{uid}/event-images/...）
+  w: number;
+  h: number;
 }
 
 // 友達の予定の選択可能な色（先頭 = 既定）: ピンク/グリーン/ホワイト/ブルー
